@@ -1,65 +1,78 @@
 # wifi-hacking
-![0_fGnIMEeeF5QDrlzT (3)](https://user-images.githubusercontent.com/88341460/204089350-9d4d2490-57de-467d-9717-9cf8b5ecee97.jpg)
 
+A menu-driven launcher around standard Linux security tools (the aircrack-ng
+suite, reaver, nmap, hydra, sqlmap, and friends) for **authorized** WiFi and
+network penetration testing.
 
-# Feutures and Containt :
-            1) Start monitor mode
-            2) Stop monitor mode
-            3) Scan networks
-            4) Capture handshake
-            5) Install wireless tools
-            6) Crack handshake (rockyou.txt)
-            7) Crack handshake with custom wordlist
-            8) Crack handshake without wordlist
-            9) Create wordlist
-            10) Perform WPS attack
-            11) Scan network with Nmap
-            12) Run Metasploit exploit
-            13) Brute-force login with Hydra
-            14) Perform phishing attack with Wifiphisher
-            15) Scan web server with Nikto
-            16) Listen with Netcat
-            17) Brute-force directories with Gobuster
-            18) Perform SQL Injection with SQLMap
-            0) Exit
+> This is a hardened rewrite of the original script. It runs every tool through
+> `subprocess` with argument lists (not shell strings), validates all input,
+> and checks that each tool is installed before calling it.
 
-# Tested On Hackers :
+## Features
 
-* Kali Linux
+```
+ 1) Start monitor mode                 10) WPS attack (reaver)
+ 2) Stop monitor mode                  11) Nmap host scan
+ 3) Scan networks                      12) Run Metasploit module
+ 4) Capture handshake                  13) Hydra SSH brute-force
+ 5) Install tools                      14) Wifiphisher
+ 6) Crack handshake (rockyou.txt)      15) Nikto web scan
+ 7) Crack handshake (custom wordlist)  16) Netcat listener
+ 8) Crack handshake (no wordlist)      17) Gobuster directory brute-force
+ 9) Create wordlist (crunch)           18) SQLMap injection test
+                                        0) Exit
+```
 
-* BlackArch Linux
+## What's different from the original
 
-* Ubuntu
+- **No shell injection.** Tools are run with `subprocess.run([...])` argument
+  lists, so user input is passed as data and never interpreted by a shell.
+- **Input validation.** BSSIDs must match `aa:bb:cc:dd:ee:ff`, interface names
+  are charset-limited, channels/ports are range-checked, and file paths must
+  exist before a tool is launched.
+- **Dependency checks.** Each action verifies its tool is installed (`which`)
+  and prints a clear message instead of crashing.
+- **Resilient menu.** A failing action returns to the menu; `Ctrl-C` is handled
+  cleanly. Root is checked at startup.
+- **Distro-aware installer** (`apt-get` / `pacman` / `pkg`).
 
-* Kali Nethunter
+## Requirements
 
-* Termux ( Rooted Devices)
+- Linux (Kali, Parrot, BlackArch, Ubuntu, or rooted Termux)
+- Python 3.7+
+- Root privileges for monitor mode, capture, and installs
+- A wireless adapter that supports monitor mode (for the WiFi features)
 
-* Parrot OS
-# demo
-# Installation
-# Kali Linux / Ubuntu / Parrot OS :
-    sudo apt-get update && apt-get install git
-    git clone https://github.com/akashblackhat/wifi-hacking.py.git
-    ls
-    cd wifi-hacking.py
-    ls
-    sudo python3 wifi-hacking.py
-# Root Termux Installation : 
-    apt update 
-    apt install git 
-    apt install python
-    apt install python3
-    apt install cmatrix
-    git clone https://github.com/akashblackhat/wifi-hacking.py.git
-    ls
-    cd wifi-hacking.py
-    ls
-    python3 wifi-hacking.py
-# tools video
- * @akashblackhat
-# Disclaimer :
-* Wifi-Hacking tool not responsible for misuse and for illegal purposes. Use it only for Pentest or Educational purpose 🏴 !!!
-* Hacking is not a crime 
-(: ..Pull requests are always welcome.. :)
-# Happy Hacking ( Privacy & Security No Such Things Exists in digital World, We Can Hack Everything )
+## Installation
+
+### Kali / Ubuntu / Parrot OS
+
+```bash
+sudo apt-get update && sudo apt-get install -y git python3
+git clone https://github.com/akashblackhat/wifi-hacking.py.git
+cd wifi-hacking.py
+sudo python3 wifi-hacking.py
+```
+
+### Rooted Termux
+
+```bash
+pkg update && pkg install -y git python
+git clone https://github.com/akashblackhat/wifi-hacking.py.git
+cd wifi-hacking.py
+python3 wifi-hacking.py
+```
+
+Use menu option **5 (Install tools)** to install the underlying utilities, or
+install them yourself with your package manager.
+
+## Legal / Disclaimer
+
+**For authorized penetration testing, security research, and education only.**
+Only use this against networks and systems you own or have explicit written
+permission to test. Unauthorized access to computer networks is illegal in most
+jurisdictions. The authors are not responsible for misuse or for any damage
+caused by this tool. By using it, you accept full responsibility for your
+actions.
+
+Pull requests welcome.
