@@ -9,6 +9,7 @@ AUTHORIZED USE ONLY. Only run against networks and systems you own or have
 explicit written permission to test. You are responsible for how you use it.
 """
 
+import ipaddress
 import os
 import re
 import shutil
@@ -16,19 +17,50 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from typing import Callable, List, Optional
+from urllib.parse import urlparse
 
 # --------------------------------------------------------------------------- #
-# Helpers: validation
+# Validation
 # --------------------------------------------------------------------------- #
 
 BSSID_RE = re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
 IFACE_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,15}$")
 CHARSET_RE = re.compile(r"^[A-Za-z0-9]+$")
+HOST_RE = re.compile(r"^(?=.{1,253}$)([A-Za-z0-9_-]{1,63})(\.[A-Za-z0-9_-]{1,63})*$")
 
+
+def is_bssid(v: str) -> bool:
+    return bool(BSSID_RE.match(v))
+
+
+def is_iface(v: str) -> bool:
+    return bool(IFACE_RE.match(v))
+
+
+def is_ip_or_cidr(v: str) -> bool:
+    try:
+        ipaddress.ip_network(v, strict=False)
+        return True
+    except ValueError:
+        return False
+
+
+def is_host(v: str) -> bool:
+    """An IP, a CIDR, or a DNS hostname."""
+    return is_ip_or_cidr(v) or bool(HOST_RE.match(v))
+
+
+def is_url(v: str) -> bool:
+    p = urlparse(v)
+    return p.scheme in ("http", "https") and bool(p.netloc)
+
+
+# --------------------------------------------------------------------------- #
+# Prompts
+# --------------------------------------------------------------------------- #
 
 def ask(prompt: str, validator: Optional[Callable[[str], bool]] = None,
         error: str = "Invalid value.") -> str:
-    """Prompt until the user gives a value that passes `validator`."""
     while True:
         value = input(prompt).strip()
         if not value:
@@ -56,46 +88,40 @@ def ask_existing_path(prompt: str) -> str:
         print("  ! File not found, try again.")
 
 
-def is_bssid(v: str) -> bool:
-    return bool(BSSID_RE.match(v))
-
-
-def is_iface(v: str) -> bool:
-    return bool(IFACE_RE.match(v))
+def confirm(prompt: str) -> bool:
+    return input(f"{prompt} [y/N] ").strip().lower() in ("y", "yes")
 
 
 # --------------------------------------------------------------------------- #
-# Helpers: running external tools safely
+# Running external tools safely
 # --------------------------------------------------------------------------- #
 
-def run(cmd: List[str], *, needs: Optional[str] = None) -> None:
-    """
-    Run a command given as an argument LIST (never a shell string), so user
-    input is passed as data, not interpreted by a shell.
-    """
-    tool = needs or cmd[0]
-    if shutil.which(tool) is None:
-        print(f"  ! '{tool}' is not installed or not in PATH. "
-              f"Use the 'Install tools' menu option or install it manually.")
-        return
+def require(*tools: str) -> bool:
+    """Return True only if every named tool is on PATH; report all that aren't."""
+    missing = [t for t in tools if shutil.which(t) is None]
+    if missing:
+        print(f"  ! Missing tool(s): {', '.join(missing)}. "
+              f"Use the 'Check dependencies' / 'Install tools' menu options.")
+        return False
+    return True
+
+
+def run(cmd: List[str]) -> None:
+    """Run a command given as an argument LIST (never a shell string)."""
     print(f"  > {' '.join(cmd)}\n")
     try:
         subprocess.run(cmd, check=False)
     except KeyboardInterrupt:
         print("\n  (interrupted, returning to menu)")
-    except Exception as exc:  # noqa: BLE001 - surface any launch error cleanly
-        print(f"  ! Failed to run {tool}: {exc}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"  ! Failed to run {cmd[0]}: {exc}")
 
 
-def run_shell(pipeline: str, *, needs: str) -> None:
+def run_shell(pipeline: str) -> None:
     """
-    Escape hatch for the few actions that genuinely need a shell pipeline.
-    Only call this with a FIXED template plus values already validated by the
-    regexes above (no free-form strings reach the shell).
+    Escape hatch for the few actions that need a shell. Only ever called with a
+    FIXED template plus regex-validated values (no free-form input reaches it).
     """
-    if shutil.which(needs) is None:
-        print(f"  ! '{needs}' is not installed or not in PATH.")
-        return
     print(f"  > {pipeline}\n")
     try:
         subprocess.run(pipeline, shell=True, check=False)
@@ -108,23 +134,32 @@ def run_shell(pipeline: str, *, needs: str) -> None:
 # --------------------------------------------------------------------------- #
 
 def start_monitor_mode() -> None:
+    if not require("airmon-ng"):
+        return
     iface = ask("Interface: ", is_iface, "Bad interface name.")
     run(["airmon-ng", "check", "kill"])
     run(["airmon-ng", "start", iface])
 
 
 def stop_monitor_mode() -> None:
+    if not require("airmon-ng"):
+        return
     iface = ask("Interface (monitor): ", is_iface, "Bad interface name.")
     run(["airmon-ng", "stop", iface])
-    run(["systemctl", "restart", "NetworkManager"], needs="systemctl")
+    if shutil.which("systemctl"):
+        run(["systemctl", "restart", "NetworkManager"])
 
 
 def scan_networks() -> None:
+    if not require("airodump-ng"):
+        return
     iface = ask("Monitor interface: ", is_iface, "Bad interface name.")
     run(["airodump-ng", iface])
 
 
 def capture_handshake() -> None:
+    if not require("airodump-ng"):
+        return
     iface = ask("Monitor interface: ", is_iface, "Bad interface name.")
     bssid = ask("Target BSSID (aa:bb:cc:dd:ee:ff): ", is_bssid, "Bad BSSID.")
     channel = ask_int("Channel: ", 1, 196)
@@ -135,6 +170,8 @@ def capture_handshake() -> None:
 
 
 def crack_rockyou() -> None:
+    if not require("aircrack-ng"):
+        return
     hs = ask_existing_path("Handshake .cap path: ")
     wl = "/usr/share/wordlists/rockyou.txt"
     if not os.path.exists(wl):
@@ -144,18 +181,24 @@ def crack_rockyou() -> None:
 
 
 def crack_custom_wordlist() -> None:
+    if not require("aircrack-ng"):
+        return
     hs = ask_existing_path("Handshake .cap path: ")
     wl = ask_existing_path("Wordlist path: ")
     run(["aircrack-ng", hs, "-w", wl])
 
 
 def crack_no_wordlist() -> None:
+    if not require("aircrack-ng"):
+        return
     hs = ask_existing_path("Handshake .cap path: ")
     essid = ask("ESSID: ")
     run(["aircrack-ng", hs, "-e", essid])
 
 
 def make_wordlist() -> None:
+    if not require("crunch"):
+        return
     lo = ask_int("Min length: ", 1, 64)
     hi = ask_int("Max length: ", lo, 64)
     chars = ask("Character set (letters/digits only): ", lambda v: bool(CHARSET_RE.match(v)))
@@ -164,40 +207,54 @@ def make_wordlist() -> None:
 
 
 def wps_attack() -> None:
+    if not require("reaver"):
+        return
     iface = ask("Monitor interface: ", is_iface, "Bad interface name.")
     bssid = ask("Target BSSID: ", is_bssid, "Bad BSSID.")
     run(["reaver", "-i", iface, "-b", bssid, "-vv"])
 
 
 def nmap_scan() -> None:
-    target = ask("Target IP / CIDR: ")
+    if not require("nmap"):
+        return
+    target = ask("Target IP / CIDR / host: ", is_host, "Not a valid IP, CIDR, or hostname.")
     run(["nmap", "-sn", target])
 
 
 def hydra_ssh() -> None:
-    target = ask("Target IP: ")
+    if not require("hydra"):
+        return
+    target = ask("Target IP / host: ", is_host, "Not a valid IP or hostname.")
     user = ask("Username: ")
     pw = ask_existing_path("Password list path: ")
     run(["hydra", "-l", user, "-P", pw, target, "ssh"])
 
 
 def wifiphisher_attack() -> None:
+    if not require("wifiphisher"):
+        return
     iface = ask("Interface: ", is_iface, "Bad interface name.")
     run(["wifiphisher", "-i", iface])
 
 
 def nikto_scan() -> None:
-    url = ask("Target URL/host: ")
+    if not require("nikto"):
+        return
+    url = ask("Target URL (http[s]://...): ", is_url, "Must be a http:// or https:// URL.")
     run(["nikto", "-h", url])
 
 
 def netcat_listen() -> None:
+    if not require("nc"):
+        return
     port = ask_int("Port to listen on: ", 1, 65535)
-    run(["nc", "-lvnp", str(port)], needs="nc")
+    run(["nc", "-lvnp", str(port)])
 
 
 def gobuster_dirs() -> None:
-    url = ask("Target URL (http://...): ")
+    if not require("gobuster"):
+        return
+    url = ask("Target URL (http[s]://...): ", is_url, "Must be a http:// or https:// URL.")
     wl = "/usr/share/wordlists/dirbuster/directory-list-2.3-medium.txt"
     if not os.path.exists(wl):
         wl = ask_existing_path("Wordlist path: ")
@@ -205,23 +262,52 @@ def gobuster_dirs() -> None:
 
 
 def sqlmap_scan() -> None:
-    url = ask("Target URL (with a parameter): ")
+    if not require("sqlmap"):
+        return
+    url = ask("Target URL with a parameter (http[s]://...): ", is_url,
+              "Must be a http:// or https:// URL.")
     run(["sqlmap", "-u", url, "--batch"])
 
 
 def metasploit_exploit() -> None:
+    if not require("msfconsole"):
+        return
     module = ask("Metasploit module (e.g. exploit/...): ",
                  lambda v: bool(re.match(r"^[A-Za-z0-9_/]+$", v)),
                  "Only letters, digits, '_' and '/' allowed.")
     # module is regex-restricted, so this fixed-template shell call is safe.
-    run_shell(f"msfconsole -q -x 'use {module}; show options'", needs="msfconsole")
+    run_shell(f"msfconsole -q -x 'use {module}; show options'")
 
+
+# Package name -> command used to detect it on PATH.
+TOOLS = {
+    "aircrack-ng": "aircrack-ng", "crunch": "crunch", "reaver": "reaver",
+    "pixiewps": "pixiewps", "bully": "bully", "wifite": "wifite",
+    "aircrack-ng-suite (airmon-ng)": "airmon-ng",
+    "aircrack-ng-suite (airodump-ng)": "airodump-ng",
+    "nmap": "nmap", "metasploit-framework": "msfconsole", "hydra": "hydra",
+    "wifiphisher": "wifiphisher", "nikto": "nikto", "netcat": "nc",
+    "gobuster": "gobuster", "sqlmap": "sqlmap",
+}
 
 PACKAGES = [
     "aircrack-ng", "crunch", "xterm", "wordlists", "reaver", "pixiewps",
     "bully", "wifite", "nmap", "metasploit-framework", "hydra",
     "wifiphisher", "nikto", "netcat-traditional", "gobuster", "ncat", "sqlmap",
 ]
+
+
+def check_dependencies() -> None:
+    print("\n  Dependency check:")
+    missing = 0
+    for name, cmd in sorted(TOOLS.items()):
+        path = shutil.which(cmd)
+        if path:
+            print(f"    [ok]      {name:<34} ({path})")
+        else:
+            print(f"    [MISSING] {name}")
+            missing += 1
+    print(f"\n  {len(TOOLS) - missing}/{len(TOOLS)} present, {missing} missing.")
 
 
 def install_tools() -> None:
@@ -233,6 +319,10 @@ def install_tools() -> None:
         mgr = ["pkg", "install", "-y"]
     else:
         print("  ! No supported package manager (apt-get/pacman/pkg) found.")
+        return
+    print(f"  Will install {len(PACKAGES)} packages with: {' '.join(mgr)} <pkg>")
+    if not confirm("  Proceed?"):
+        print("  Cancelled.")
         return
     for pkg in PACKAGES:
         print(f"Installing {pkg} ...")
@@ -268,6 +358,7 @@ MENU: List[Item] = [
     Item("Netcat listener",                    netcat_listen),
     Item("Gobuster directory brute-force",     gobuster_dirs),
     Item("SQLMap injection test",              sqlmap_scan),
+    Item("Check dependencies",                 check_dependencies),
 ]
 
 BANNER = r"""
@@ -278,7 +369,7 @@ BANNER = r"""
 
 
 def preflight() -> None:
-    if os.geteuid() != 0:
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
         print("  ! Not running as root. Most actions (monitor mode, capture, "
               "installs) need sudo/root and will fail otherwise.\n")
 
@@ -302,7 +393,7 @@ def main() -> None:
             MENU[int(choice) - 1].action()
         except KeyboardInterrupt:
             print("\n  (cancelled)")
-        except Exception as exc:  # noqa: BLE001 - never let one action crash the menu
+        except Exception as exc:  # noqa: BLE001
             print(f"  ! Error: {exc}")
         input("\n  [Enter] to return to menu...")
 
