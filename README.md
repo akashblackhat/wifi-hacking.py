@@ -27,6 +27,7 @@ network penetration testing.
 
 - **Status dashboard** at the top: whether you're root, which wireless
   interfaces were detected, and how many tools are ready.
+- **Auto-lists nearby WiFi** — Capture/WPS scan for networks (nmcli -> iw -> airodump) and show a numbered list (ESSID, channel, encryption, BSSID); you just pick one and the BSSID + channel are filled in automatically. Falls back to manual entry if scanning isn't available.
 - **Interface picker** — it auto-detects your interfaces and you pick one from
   a numbered list (wireless ones are flagged); no need to remember `wlan1`.
 - **Grouped, colored menu** (WiFi / Cracking / Network & web / Setup).
