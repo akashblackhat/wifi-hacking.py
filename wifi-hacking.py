@@ -220,9 +220,56 @@ def run_shell(pipeline: str) -> None:
         print(yellow("\n  (interrupted)"))
 
 
-def need_root_note() -> None:
-    if hasattr(os, "geteuid") and os.geteuid() != 0:
-        print(yellow("  * This action usually needs root. Re-run with sudo if it fails."))
+def _has_mac80211_radio() -> Optional[bool]:
+    """True/False if we can tell whether a real WiFi radio exists; None if unknown."""
+    try:
+        for n in os.listdir("/sys/class/net"):
+            if os.path.exists(f"/sys/class/net/{n}/phy80211"):
+                return True
+        return False
+    except OSError:
+        return None  # sysfs not readable (sandboxed/restricted) — can't tell
+
+
+def _raw_socket_ok() -> Optional[str]:
+    """None if AF_PACKET raw sockets work; otherwise a short reason string."""
+    import socket
+    if not hasattr(socket, "AF_PACKET"):
+        return "raw packet sockets aren't supported on this platform"
+    try:
+        socket.socket(socket.AF_PACKET, socket.SOCK_RAW, 0).close()
+        return None
+    except PermissionError:
+        if hasattr(os, "geteuid") and os.geteuid() != 0:
+            return "raw packet sockets need root (re-run with sudo)"
+        return "raw packet sockets are blocked by this environment"
+    except OSError as exc:
+        return f"raw packet sockets unavailable ({exc})"
+
+
+def wifi_preflight() -> bool:
+    """
+    Warn clearly (and ask before continuing) when live WiFi operations can't
+    work here, instead of letting a tool crash. Returns True to proceed.
+    """
+    reasons = []
+    radio = _has_mac80211_radio()
+    if radio is False:
+        reasons.append("no mac80211 wireless interface detected (no phy80211)")
+    elif radio is None:
+        reasons.append("can't read /sys/class/net (sandboxed/restricted)")
+    sock = _raw_socket_ok()
+    if sock:
+        reasons.append(sock)
+    if not reasons:
+        return True
+    print(yellow("  * Live WiFi may not work in this environment:"))
+    for r in reasons:
+        print(yellow(f"      - {r}"))
+    print(dim("    Monitor-mode capture/injection needs a real mac80211 adapter, root,"))
+    print(dim("    and kernel WiFi (nl80211) access — e.g. Kali/NetHunter with a"))
+    print(dim("    monitor-capable USB adapter. It cannot work in a restricted container."))
+    return confirm("  Try anyway?")
 
 
 # --------------------------------------------------------------------------- #
@@ -232,7 +279,8 @@ def need_root_note() -> None:
 def start_monitor_mode():
     if not require("airmon-ng"):
         return
-    need_root_note()
+    if not wifi_preflight():
+        return
     iface = pick_interface("Wireless interface to put in monitor mode")
     run(["airmon-ng", "check", "kill"])
     run(["airmon-ng", "start", iface])
@@ -251,7 +299,8 @@ def stop_monitor_mode():
 def scan_networks():
     if not require("airodump-ng"):
         return
-    need_root_note()
+    if not wifi_preflight():
+        return
     iface = pick_interface("Monitor interface to scan with")
     print(dim("  Live scan opens. Press Ctrl-C to stop and note the BSSID/channel you want.\n"))
     run(["airodump-ng", iface])
@@ -260,7 +309,8 @@ def scan_networks():
 def capture_handshake():
     if not require("airodump-ng"):
         return
-    need_root_note()
+    if not wifi_preflight():
+        return
     iface = pick_interface("Monitor interface")
     bssid = ask("Target BSSID (aa:bb:cc:dd:ee:ff):", is_bssid, "Bad BSSID.")
     channel = ask_int("Channel", 1, 196)
@@ -317,7 +367,8 @@ def make_wordlist():
 def wps_attack():
     if not require("reaver"):
         return
-    need_root_note()
+    if not wifi_preflight():
+        return
     iface = pick_interface("Monitor interface")
     bssid = ask("Target BSSID:", is_bssid, "Bad BSSID.")
     run(["reaver", "-i", iface, "-b", bssid, "-vv"])
@@ -342,7 +393,8 @@ def hydra_ssh():
 def wifiphisher_attack():
     if not require("wifiphisher"):
         return
-    need_root_note()
+    if not wifi_preflight():
+        return
     iface = pick_interface("Interface")
     run(["wifiphisher", "-i", iface])
 
