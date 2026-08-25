@@ -23,6 +23,17 @@ network penetration testing.
                                         0) Exit
 ```
 
+## Friendly edition — what makes it easy to use
+
+- **Status dashboard** at the top: whether you're root, which wireless
+  interfaces were detected, and how many tools are ready.
+- **Interface picker** — it auto-detects your interfaces and you pick one from
+  a numbered list (wireless ones are flagged); no need to remember `wlan1`.
+- **Grouped, colored menu** (WiFi / Cracking / Network & web / Setup).
+- **Inline hints** (e.g. the deauth command to grab a handshake) and a
+  one-shot installer that picks the right package manager.
+- Colors auto-disable when output isn't a terminal or `NO_COLOR` is set.
+
 ## What's different from the original
 
 - **No shell injection.** Tools are run with `subprocess.run([...])` argument

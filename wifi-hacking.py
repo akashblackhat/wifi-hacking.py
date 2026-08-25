@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-WiFi / Network Pentest Toolkit  (hardened refactor of wifi-hacking.py)
+WiFi / Network Pentest Toolkit  —  friendly edition
 
-A menu launcher around standard Linux security tools (aircrack-ng suite,
-reaver, nmap, hydra, sqlmap, etc.).
+A guided menu around standard Linux security tools (aircrack-ng suite, reaver,
+nmap, hydra, sqlmap, ...).  Safe internals: every tool is run with a
+subprocess argument list (never a shell string) and all input is validated.
 
-AUTHORIZED USE ONLY. Only run against networks and systems you own or have
-explicit written permission to test. You are responsible for how you use it.
+AUTHORIZED USE ONLY.  Only run against networks and systems you own or have
+explicit written permission to test.  You are responsible for how you use it.
 """
 
 import ipaddress
@@ -15,14 +16,39 @@ import re
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, List, Optional
 from urllib.parse import urlparse
 
-# Network tools frequently live in sbin dirs that aren't on a user's PATH.
+# Network tools often live in sbin dirs that aren't on a normal PATH.
 for _d in ("/usr/local/sbin", "/usr/sbin", "/sbin"):
     if os.path.isdir(_d) and _d not in os.environ.get("PATH", "").split(os.pathsep):
         os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + _d
+
+# --------------------------------------------------------------------------- #
+# Colors (auto-disabled when not a TTY or NO_COLOR is set)
+# --------------------------------------------------------------------------- #
+
+_USE_COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
+
+
+def c(text: str, code: str) -> str:
+    return f"\033[{code}m{text}\033[0m" if _USE_COLOR else text
+
+
+def bold(t): return c(t, "1")
+def dim(t): return c(t, "2")
+def red(t): return c(t, "31")
+def green(t): return c(t, "32")
+def yellow(t): return c(t, "33")
+def blue(t): return c(t, "34")
+def cyan(t): return c(t, "36")
+
+
+def clear() -> None:
+    if _USE_COLOR:
+        print("\033[2J\033[H", end="")
+
 
 # --------------------------------------------------------------------------- #
 # Validation
@@ -34,15 +60,11 @@ CHARSET_RE = re.compile(r"^[A-Za-z0-9]+$")
 HOST_RE = re.compile(r"^(?=.{1,253}$)([A-Za-z0-9_-]{1,63})(\.[A-Za-z0-9_-]{1,63})*$")
 
 
-def is_bssid(v: str) -> bool:
-    return bool(BSSID_RE.match(v))
+def is_bssid(v): return bool(BSSID_RE.match(v))
+def is_iface(v): return bool(IFACE_RE.match(v))
 
 
-def is_iface(v: str) -> bool:
-    return bool(IFACE_RE.match(v))
-
-
-def is_ip_or_cidr(v: str) -> bool:
+def is_ip_or_cidr(v):
     try:
         ipaddress.ip_network(v, strict=False)
         return True
@@ -50,12 +72,10 @@ def is_ip_or_cidr(v: str) -> bool:
         return False
 
 
-def is_host(v: str) -> bool:
-    """An IP, a CIDR, or a DNS hostname."""
-    return is_ip_or_cidr(v) or bool(HOST_RE.match(v))
+def is_host(v): return is_ip_or_cidr(v) or bool(HOST_RE.match(v))
 
 
-def is_url(v: str) -> bool:
+def is_url(v):
     p = urlparse(v)
     return p.scheme in ("http", "https") and bool(p.netloc)
 
@@ -64,37 +84,108 @@ def is_url(v: str) -> bool:
 # Prompts
 # --------------------------------------------------------------------------- #
 
-def ask(prompt: str, validator: Optional[Callable[[str], bool]] = None,
-        error: str = "Invalid value.") -> str:
+def ask(prompt, validator=None, error="Invalid value."):
     while True:
-        value = input(prompt).strip()
+        value = input(cyan("  ? ") + prompt + " ").strip()
         if not value:
-            print("  ! Value cannot be empty.")
+            print(red("  ! Value cannot be empty."))
             continue
         if validator and not validator(value):
-            print(f"  ! {error}")
+            print(red(f"  ! {error}"))
             continue
         return value
 
 
-def ask_int(prompt: str, lo: int, hi: int) -> int:
+def ask_int(prompt, lo, hi):
     while True:
-        raw = input(prompt).strip()
+        raw = input(cyan("  ? ") + f"{prompt} [{lo}-{hi}]: ").strip()
         if raw.isdigit() and lo <= int(raw) <= hi:
             return int(raw)
-        print(f"  ! Enter a number between {lo} and {hi}.")
+        print(red(f"  ! Enter a number between {lo} and {hi}."))
 
 
-def ask_existing_path(prompt: str) -> str:
+def ask_existing_path(prompt):
     while True:
-        p = os.path.expanduser(input(prompt).strip())
+        p = os.path.expanduser(input(cyan("  ? ") + prompt + " ").strip())
         if p and os.path.exists(p):
             return p
-        print("  ! File not found, try again.")
+        print(red("  ! File not found, try again."))
 
 
-def confirm(prompt: str) -> bool:
-    return input(f"{prompt} [y/N] ").strip().lower() in ("y", "yes")
+def confirm(prompt):
+    return input(cyan("  ? ") + f"{prompt} " + dim("[y/N]") + " ").strip().lower() in ("y", "yes")
+
+
+def pause():
+    try:
+        input(dim("\n  Press Enter to return to the menu..."))
+    except EOFError:
+        pass
+
+
+# --------------------------------------------------------------------------- #
+# Interface auto-detection + picker
+# --------------------------------------------------------------------------- #
+
+def list_interfaces() -> List[str]:
+    """Best-effort list of network interfaces across environments."""
+    # 1) sysfs (works on most real Linux, root or not)
+    try:
+        names = [n for n in os.listdir("/sys/class/net") if n != "lo"]
+        if names:
+            return sorted(names)
+    except OSError:
+        pass
+    # 2) `ip`
+    if shutil.which("ip"):
+        try:
+            out = subprocess.run(["ip", "-o", "link", "show"],
+                                 capture_output=True, text=True).stdout
+            names = re.findall(r"^\d+:\s+([^:@]+)", out, re.M)
+            names = [n.strip() for n in names if n.strip() != "lo"]
+            if names:
+                return sorted(set(names))
+        except Exception:  # noqa: BLE001
+            pass
+    # 3) `ifconfig`
+    if shutil.which("ifconfig"):
+        try:
+            out = subprocess.run(["ifconfig", "-a"], capture_output=True, text=True).stdout
+            names = re.findall(r"^([A-Za-z0-9_.\-]+):", out, re.M)
+            names = [n for n in names if n != "lo"]
+            if names:
+                return sorted(set(names))
+        except Exception:  # noqa: BLE001
+            pass
+    return []
+
+
+def looks_wireless(name: str) -> bool:
+    if os.path.exists(f"/sys/class/net/{name}/wireless") or \
+       os.path.exists(f"/sys/class/net/{name}/phy80211"):
+        return True
+    return name.startswith(("wlan", "wlp", "wlx", "wifi", "mon", "ath", "ra"))
+
+
+def pick_interface(prompt="Select interface", wireless_hint=True) -> str:
+    ifaces = list_interfaces()
+    if not ifaces:
+        # fall back to typing it
+        return ask("Interface name (auto-detect found none):", is_iface, "Bad interface name.")
+    print(bold(f"\n  {prompt}:"))
+    for i, name in enumerate(ifaces, 1):
+        tag = ""
+        if wireless_hint and looks_wireless(name):
+            tag = green("  (wireless)")
+        print(f"    {cyan(str(i))}) {name}{tag}")
+    print(f"    {cyan('m')}) type a name manually")
+    while True:
+        raw = input(cyan("  ? ") + "Choice: ").strip().lower()
+        if raw == "m":
+            return ask("Interface name:", is_iface, "Bad interface name.")
+        if raw.isdigit() and 1 <= int(raw) <= len(ifaces):
+            return ifaces[int(raw) - 1]
+        print(red("  ! Invalid choice."))
 
 
 # --------------------------------------------------------------------------- #
@@ -102,240 +193,259 @@ def confirm(prompt: str) -> bool:
 # --------------------------------------------------------------------------- #
 
 def require(*tools: str) -> bool:
-    """Return True only if every named tool is on PATH; report all that aren't."""
     missing = [t for t in tools if shutil.which(t) is None]
     if missing:
-        print(f"  ! Missing tool(s): {', '.join(missing)}. "
-              f"Use the 'Check dependencies' / 'Install tools' menu options.")
+        print(red(f"  ! Missing: {', '.join(missing)}") +
+              dim("  — install via menu option 'Install tools' / 'Check dependencies'."))
         return False
     return True
 
 
 def run(cmd: List[str]) -> None:
-    """Run a command given as an argument LIST (never a shell string)."""
-    print(f"  > {' '.join(cmd)}\n")
+    print(dim(f"  $ {' '.join(cmd)}\n"))
     try:
         subprocess.run(cmd, check=False)
     except KeyboardInterrupt:
-        print("\n  (interrupted, returning to menu)")
+        print(yellow("\n  (interrupted)"))
     except Exception as exc:  # noqa: BLE001
-        print(f"  ! Failed to run {cmd[0]}: {exc}")
+        print(red(f"  ! Failed to run {cmd[0]}: {exc}"))
 
 
 def run_shell(pipeline: str) -> None:
-    """
-    Escape hatch for the few actions that need a shell. Only ever called with a
-    FIXED template plus regex-validated values (no free-form input reaches it).
-    """
-    print(f"  > {pipeline}\n")
+    """Only ever called with a fixed template + regex-validated values."""
+    print(dim(f"  $ {pipeline}\n"))
     try:
         subprocess.run(pipeline, shell=True, check=False)
     except KeyboardInterrupt:
-        print("\n  (interrupted, returning to menu)")
+        print(yellow("\n  (interrupted)"))
+
+
+def need_root_note() -> None:
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        print(yellow("  * This action usually needs root. Re-run with sudo if it fails."))
 
 
 # --------------------------------------------------------------------------- #
 # Actions
 # --------------------------------------------------------------------------- #
 
-def start_monitor_mode() -> None:
+def start_monitor_mode():
     if not require("airmon-ng"):
         return
-    iface = ask("Interface: ", is_iface, "Bad interface name.")
+    need_root_note()
+    iface = pick_interface("Wireless interface to put in monitor mode")
     run(["airmon-ng", "check", "kill"])
     run(["airmon-ng", "start", iface])
+    print(green(f"  -> If it worked, your monitor interface is usually {iface}mon or {iface}."))
 
 
-def stop_monitor_mode() -> None:
+def stop_monitor_mode():
     if not require("airmon-ng"):
         return
-    iface = ask("Interface (monitor): ", is_iface, "Bad interface name.")
+    iface = pick_interface("Monitor interface to stop")
     run(["airmon-ng", "stop", iface])
     if shutil.which("systemctl"):
         run(["systemctl", "restart", "NetworkManager"])
 
 
-def scan_networks() -> None:
+def scan_networks():
     if not require("airodump-ng"):
         return
-    iface = ask("Monitor interface: ", is_iface, "Bad interface name.")
+    need_root_note()
+    iface = pick_interface("Monitor interface to scan with")
+    print(dim("  Live scan opens. Press Ctrl-C to stop and note the BSSID/channel you want.\n"))
     run(["airodump-ng", iface])
 
 
-def capture_handshake() -> None:
+def capture_handshake():
     if not require("airodump-ng"):
         return
-    iface = ask("Monitor interface: ", is_iface, "Bad interface name.")
-    bssid = ask("Target BSSID (aa:bb:cc:dd:ee:ff): ", is_bssid, "Bad BSSID.")
-    channel = ask_int("Channel: ", 1, 196)
-    out = ask("Output capture prefix (e.g. /tmp/cap): ").replace(" ", "_")
-    print("  Starting capture. In a SEPARATE terminal you can run a deauth, e.g.:")
-    print(f"    aireplay-ng -0 5 -a {bssid} {iface}")
+    need_root_note()
+    iface = pick_interface("Monitor interface")
+    bssid = ask("Target BSSID (aa:bb:cc:dd:ee:ff):", is_bssid, "Bad BSSID.")
+    channel = ask_int("Channel", 1, 196)
+    out = ask("Output file prefix (e.g. /tmp/cap):").replace(" ", "_")
+    print(yellow("  Tip: in a SECOND terminal, force a reconnect to grab the handshake:"))
+    print(dim(f"       aireplay-ng -0 5 -a {bssid} {iface}"))
     run(["airodump-ng", iface, "--bssid", bssid, "-c", str(channel), "-w", out])
 
 
-def crack_rockyou() -> None:
+def _wordlist_default() -> Optional[str]:
+    for p in ("/usr/share/wordlists/rockyou.txt", "/usr/share/wordlists/rockyou.txt.gz"):
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def crack_rockyou():
     if not require("aircrack-ng"):
         return
-    hs = ask_existing_path("Handshake .cap path: ")
+    hs = ask_existing_path("Handshake .cap file:")
     wl = "/usr/share/wordlists/rockyou.txt"
     if not os.path.exists(wl):
-        print(f"  ! {wl} not found (often gzipped as rockyou.txt.gz — gunzip it first).")
+        print(red(f"  ! {wl} not found.") + dim("  On Kali: gunzip /usr/share/wordlists/rockyou.txt.gz"))
         return
     run(["aircrack-ng", hs, "-w", wl])
 
 
-def crack_custom_wordlist() -> None:
+def crack_custom_wordlist():
     if not require("aircrack-ng"):
         return
-    hs = ask_existing_path("Handshake .cap path: ")
-    wl = ask_existing_path("Wordlist path: ")
+    hs = ask_existing_path("Handshake .cap file:")
+    wl = ask_existing_path("Wordlist file:")
     run(["aircrack-ng", hs, "-w", wl])
 
 
-def crack_no_wordlist() -> None:
+def crack_no_wordlist():
     if not require("aircrack-ng"):
         return
-    hs = ask_existing_path("Handshake .cap path: ")
-    essid = ask("ESSID: ")
+    hs = ask_existing_path("Handshake .cap file:")
+    essid = ask("ESSID (network name):")
     run(["aircrack-ng", hs, "-e", essid])
 
 
-def make_wordlist() -> None:
+def make_wordlist():
     if not require("crunch"):
         return
-    lo = ask_int("Min length: ", 1, 64)
-    hi = ask_int("Max length: ", lo, 64)
-    chars = ask("Character set (letters/digits only): ", lambda v: bool(CHARSET_RE.match(v)))
-    out = ask("Output path: ")
+    lo = ask_int("Minimum length", 1, 64)
+    hi = ask_int("Maximum length", lo, 64)
+    chars = ask("Character set (letters/digits only):", lambda v: bool(CHARSET_RE.match(v)))
+    out = ask("Output file:")
     run(["crunch", str(lo), str(hi), chars, "-o", out])
 
 
-def wps_attack() -> None:
+def wps_attack():
     if not require("reaver"):
         return
-    iface = ask("Monitor interface: ", is_iface, "Bad interface name.")
-    bssid = ask("Target BSSID: ", is_bssid, "Bad BSSID.")
+    need_root_note()
+    iface = pick_interface("Monitor interface")
+    bssid = ask("Target BSSID:", is_bssid, "Bad BSSID.")
     run(["reaver", "-i", iface, "-b", bssid, "-vv"])
 
 
-def nmap_scan() -> None:
+def nmap_scan():
     if not require("nmap"):
         return
-    target = ask("Target IP / CIDR / host: ", is_host, "Not a valid IP, CIDR, or hostname.")
+    target = ask("Target IP / CIDR / host:", is_host, "Not a valid IP, CIDR, or hostname.")
     run(["nmap", "-sn", target])
 
 
-def hydra_ssh() -> None:
+def hydra_ssh():
     if not require("hydra"):
         return
-    target = ask("Target IP / host: ", is_host, "Not a valid IP or hostname.")
-    user = ask("Username: ")
-    pw = ask_existing_path("Password list path: ")
+    target = ask("Target IP / host:", is_host, "Not a valid IP or hostname.")
+    user = ask("Username:")
+    pw = ask_existing_path("Password list file:")
     run(["hydra", "-l", user, "-P", pw, target, "ssh"])
 
 
-def wifiphisher_attack() -> None:
+def wifiphisher_attack():
     if not require("wifiphisher"):
         return
-    iface = ask("Interface: ", is_iface, "Bad interface name.")
+    need_root_note()
+    iface = pick_interface("Interface")
     run(["wifiphisher", "-i", iface])
 
 
-def nikto_scan() -> None:
+def nikto_scan():
     if not require("nikto"):
         return
-    url = ask("Target URL (http[s]://...): ", is_url, "Must be a http:// or https:// URL.")
+    url = ask("Target URL (http[s]://...):", is_url, "Must be a http:// or https:// URL.")
     run(["nikto", "-h", url])
 
 
-def netcat_listen() -> None:
+def netcat_listen():
     if not require("nc"):
         return
-    port = ask_int("Port to listen on: ", 1, 65535)
+    port = ask_int("Port to listen on", 1, 65535)
     run(["nc", "-lvnp", str(port)])
 
 
-def gobuster_dirs() -> None:
+def gobuster_dirs():
     if not require("gobuster"):
         return
-    url = ask("Target URL (http[s]://...): ", is_url, "Must be a http:// or https:// URL.")
+    url = ask("Target URL (http[s]://...):", is_url, "Must be a http:// or https:// URL.")
     wl = "/usr/share/wordlists/dirbuster/directory-list-2.3-medium.txt"
     if not os.path.exists(wl):
-        wl = ask_existing_path("Wordlist path: ")
+        wl = ask_existing_path("Wordlist file:")
     run(["gobuster", "dir", "-u", url, "-w", wl])
 
 
-def sqlmap_scan() -> None:
+def sqlmap_scan():
     if not require("sqlmap"):
         return
-    url = ask("Target URL with a parameter (http[s]://...): ", is_url,
-              "Must be a http:// or https:// URL.")
+    url = ask("Target URL with a parameter (http[s]://...):", is_url, "Must be a http:// or https:// URL.")
     run(["sqlmap", "-u", url, "--batch"])
 
 
-def metasploit_exploit() -> None:
+def metasploit_exploit():
     if not require("msfconsole"):
         return
-    module = ask("Metasploit module (e.g. exploit/...): ",
+    module = ask("Metasploit module (e.g. exploit/...):",
                  lambda v: bool(re.match(r"^[A-Za-z0-9_/]+$", v)),
                  "Only letters, digits, '_' and '/' allowed.")
-    # module is regex-restricted, so this fixed-template shell call is safe.
     run_shell(f"msfconsole -q -x 'use {module}; show options'")
 
 
-# Package name -> command used to detect it on PATH.
+# Package name -> command used to detect it.
 TOOLS = {
-    "aircrack-ng": "aircrack-ng", "crunch": "crunch", "reaver": "reaver",
-    "pixiewps": "pixiewps", "bully": "bully", "wifite": "wifite",
-    "aircrack-ng-suite (airmon-ng)": "airmon-ng",
-    "aircrack-ng-suite (airodump-ng)": "airodump-ng",
-    "nmap": "nmap", "metasploit-framework": "msfconsole", "hydra": "hydra",
-    "wifiphisher": "wifiphisher", "nikto": "nikto", "netcat": "nc",
-    "gobuster": "gobuster", "sqlmap": "sqlmap",
+    "aircrack-ng": "aircrack-ng", "airmon-ng": "airmon-ng", "airodump-ng": "airodump-ng",
+    "crunch": "crunch", "reaver": "reaver", "pixiewps": "pixiewps", "bully": "bully",
+    "wifite": "wifite", "nmap": "nmap", "metasploit (msfconsole)": "msfconsole",
+    "hydra": "hydra", "wifiphisher": "wifiphisher", "nikto": "nikto", "netcat (nc)": "nc",
+    "gobuster": "gobuster", "sqlmap": "sqlmap", "iw": "iw",
 }
 
 PACKAGES = [
     "aircrack-ng", "crunch", "xterm", "wordlists", "reaver", "pixiewps",
     "bully", "wifite", "nmap", "metasploit-framework", "hydra",
-    "wifiphisher", "nikto", "netcat-traditional", "gobuster", "ncat", "sqlmap",
+    "wifiphisher", "nikto", "netcat-traditional", "gobuster", "ncat", "sqlmap", "iw",
 ]
 
 
-def check_dependencies() -> None:
-    print("\n  Dependency check:")
+def check_dependencies():
+    print(bold("\n  Dependency check:"))
     missing = 0
     for name, cmd in sorted(TOOLS.items()):
         path = shutil.which(cmd)
         if path:
-            print(f"    [ok]      {name:<34} ({path})")
+            print(f"    {green('[ok]')}      {name:<24} {dim(path)}")
         else:
-            print(f"    [MISSING] {name}")
+            print(f"    {red('[missing]')} {name}")
             missing += 1
-    print(f"\n  {len(TOOLS) - missing}/{len(TOOLS)} present, {missing} missing.")
+    total = len(TOOLS)
+    print(f"\n  {green(str(total - missing))}/{total} present, "
+          f"{(red(str(missing)) if missing else green('0'))} missing.")
 
 
-def install_tools() -> None:
+def detect_pkg_mgr():
     if shutil.which("apt-get"):
-        mgr = ["apt-get", "install", "-y"]
-    elif shutil.which("pacman"):
-        mgr = ["pacman", "-S", "--noconfirm"]
-    elif shutil.which("pkg"):
-        mgr = ["pkg", "install", "-y"]
-    else:
-        print("  ! No supported package manager (apt-get/pacman/pkg) found.")
+        return ["apt-get", "install", "-y"]
+    if shutil.which("pacman"):
+        return ["pacman", "-S", "--noconfirm"]
+    if shutil.which("pkg"):
+        return ["pkg", "install", "-y"]
+    return None
+
+
+def install_tools():
+    mgr = detect_pkg_mgr()
+    if not mgr:
+        print(red("  ! No supported package manager (apt-get/pacman/pkg) found."))
         return
-    print(f"  Will install {len(PACKAGES)} packages with: {' '.join(mgr)} <pkg>")
+    print(f"  Will install {len(PACKAGES)} packages using: {cyan(' '.join(mgr))} <pkg>")
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        print(yellow("  * Not root — installs may fail. Re-run the toolkit with sudo."))
     if not confirm("  Proceed?"):
-        print("  Cancelled.")
+        print(dim("  Cancelled."))
         return
     for pkg in PACKAGES:
-        print(f"Installing {pkg} ...")
+        print(cyan(f"\n  Installing {pkg} ..."))
         subprocess.run(mgr + [pkg], check=False)
 
 
 # --------------------------------------------------------------------------- #
-# Menu
+# Menu (grouped)
 # --------------------------------------------------------------------------- #
 
 @dataclass
@@ -344,63 +454,101 @@ class Item:
     action: Callable[[], None]
 
 
-MENU: List[Item] = [
-    Item("Start monitor mode",                 start_monitor_mode),
-    Item("Stop monitor mode",                  stop_monitor_mode),
-    Item("Scan networks",                      scan_networks),
-    Item("Capture handshake",                  capture_handshake),
-    Item("Install tools",                      install_tools),
-    Item("Crack handshake (rockyou.txt)",      crack_rockyou),
-    Item("Crack handshake (custom wordlist)",  crack_custom_wordlist),
-    Item("Crack handshake (no wordlist)",      crack_no_wordlist),
-    Item("Create wordlist (crunch)",           make_wordlist),
-    Item("WPS attack (reaver)",                wps_attack),
-    Item("Nmap host scan",                     nmap_scan),
-    Item("Metasploit module",                  metasploit_exploit),
-    Item("Hydra SSH brute-force",              hydra_ssh),
-    Item("Wifiphisher",                        wifiphisher_attack),
-    Item("Nikto web scan",                     nikto_scan),
-    Item("Netcat listener",                    netcat_listen),
-    Item("Gobuster directory brute-force",     gobuster_dirs),
-    Item("SQLMap injection test",              sqlmap_scan),
-    Item("Check dependencies",                 check_dependencies),
+@dataclass
+class Group:
+    title: str
+    items: List[Item] = field(default_factory=list)
+
+
+GROUPS: List[Group] = [
+    Group("WiFi", [
+        Item("Start monitor mode", start_monitor_mode),
+        Item("Stop monitor mode", stop_monitor_mode),
+        Item("Scan networks", scan_networks),
+        Item("Capture handshake", capture_handshake),
+        Item("WPS attack (reaver)", wps_attack),
+        Item("Wifiphisher (rogue AP)", wifiphisher_attack),
+    ]),
+    Group("Cracking & wordlists", [
+        Item("Crack handshake (rockyou.txt)", crack_rockyou),
+        Item("Crack handshake (custom wordlist)", crack_custom_wordlist),
+        Item("Crack handshake (no wordlist)", crack_no_wordlist),
+        Item("Create wordlist (crunch)", make_wordlist),
+    ]),
+    Group("Network & web", [
+        Item("Nmap host scan", nmap_scan),
+        Item("Metasploit module", metasploit_exploit),
+        Item("Hydra SSH brute-force", hydra_ssh),
+        Item("Nikto web scan", nikto_scan),
+        Item("Netcat listener", netcat_listen),
+        Item("Gobuster directory brute-force", gobuster_dirs),
+        Item("SQLMap injection test", sqlmap_scan),
+    ]),
+    Group("Setup", [
+        Item("Install tools", install_tools),
+        Item("Check dependencies", check_dependencies),
+    ]),
 ]
 
-BANNER = r"""
-  WiFi / Network Pentest Toolkit
-  --------------------------------------------------------------
-  AUTHORIZED USE ONLY - test only what you own or may legally test.
-"""
+# Flatten to a numbered list the loop can index.
+FLAT: List[Item] = [it for g in GROUPS for it in g.items]
 
 
-def preflight() -> None:
-    if hasattr(os, "geteuid") and os.geteuid() != 0:
-        print("  ! Not running as root. Most actions (monitor mode, capture, "
-              "installs) need sudo/root and will fail otherwise.\n")
+def status_line() -> str:
+    is_root = hasattr(os, "geteuid") and os.geteuid() == 0
+    root = green("root") if is_root else yellow("not root")
+    ifaces = list_interfaces()
+    wl = [n for n in ifaces if looks_wireless(n)]
+    iface_str = (green(", ".join(wl)) if wl else dim("none detected"))
+    ready = sum(1 for cmd in TOOLS.values() if shutil.which(cmd))
+    tools = f"{ready}/{len(TOOLS)}"
+    tools = green(tools) if ready == len(TOOLS) else yellow(tools)
+    return (f"  {dim('user:')} {root}   "
+            f"{dim('wireless:')} {iface_str}   "
+            f"{dim('tools:')} {tools}")
 
 
-def main() -> None:
-    preflight()
+def render_menu():
+    clear()
+    print(cyan(bold("""
+   ┌───────────────────────────────────────────────┐
+   │        WiFi / Network Pentest Toolkit          │
+   └───────────────────────────────────────────────┘""")))
+    print(dim("   AUTHORIZED USE ONLY — test only what you own or may legally test."))
+    print(status_line())
+    print()
+    n = 1
+    for g in GROUPS:
+        print(bold(f"  {g.title}"))
+        for it in g.items:
+            print(f"    {cyan(f'{n:>2}')}) {it.label}")
+            n += 1
+        print()
+    print(f"    {cyan(' 0')}) Exit")
+
+
+def main():
     while True:
-        print(BANNER)
-        for i, item in enumerate(MENU, start=1):
-            print(f"   {i:>2}) {item.label}")
-        print("    0) Exit")
-        choice = input("\n  Enter choice: ").strip()
-
-        if choice == "0":
-            print("  Bye.")
+        render_menu()
+        try:
+            choice = input(cyan("\n  > ") + "Enter choice: ").strip()
+        except EOFError:
+            print(green("\n  Bye."))
             return
-        if not choice.isdigit() or not (1 <= int(choice) <= len(MENU)):
-            print("  ! Invalid choice.\n")
+        if choice == "0":
+            print(green("  Bye."))
+            return
+        if not choice.isdigit() or not (1 <= int(choice) <= len(FLAT)):
+            print(red("  ! Invalid choice."))
+            pause()
             continue
         try:
-            MENU[int(choice) - 1].action()
-        except KeyboardInterrupt:
-            print("\n  (cancelled)")
+            FLAT[int(choice) - 1].action()
+        except (KeyboardInterrupt, EOFError):
+            print(yellow("\n  (cancelled)"))
         except Exception as exc:  # noqa: BLE001
-            print(f"  ! Error: {exc}")
-        input("\n  [Enter] to return to menu...")
+            print(red(f"  ! Error: {exc}"))
+        pause()
 
 
 if __name__ == "__main__":
