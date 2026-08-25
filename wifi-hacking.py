@@ -19,6 +19,11 @@ from dataclasses import dataclass
 from typing import Callable, List, Optional
 from urllib.parse import urlparse
 
+# Network tools frequently live in sbin dirs that aren't on a user's PATH.
+for _d in ("/usr/local/sbin", "/usr/sbin", "/sbin"):
+    if os.path.isdir(_d) and _d not in os.environ.get("PATH", "").split(os.pathsep):
+        os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + _d
+
 # --------------------------------------------------------------------------- #
 # Validation
 # --------------------------------------------------------------------------- #
