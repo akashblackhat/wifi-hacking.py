@@ -514,11 +514,27 @@ def wps_attack():
     run(["reaver", "-i", iface, "-b", bssid, "-vv"])
 
 
+NMAP_SCANS = [
+    ("Service/version scan (top 1000 ports)", ["-sV", "-T4"]),
+    ("Quick service scan (top 100 ports)",    ["-sV", "-T4", "--top-ports", "100"]),
+    ("Full service scan (all 65535 ports)",   ["-sV", "-T4", "-p-"]),
+    ("Aggressive (-A: OS, versions, scripts)", ["-A", "-T4"]),
+    ("Ping sweep only (host discovery)",       ["-sn"]),
+]
+
+
 def nmap_scan():
     if not require("nmap"):
         return
     target = ask("Target IP / CIDR / host:", is_host, "Not a valid IP, CIDR, or hostname.")
-    run(["nmap", "-sn", target])
+    print(bold("\n  Scan type:"))
+    for i, (label, _) in enumerate(NMAP_SCANS, 1):
+        print(f"    {cyan(str(i))}) {label}")
+    idx = ask_int("Choose", 1, len(NMAP_SCANS))
+    flags = NMAP_SCANS[idx - 1][1]
+    if ("-p-" in flags or "-A" in flags):
+        print(dim("  (this scan can take a while on many hosts/ports)"))
+    run(["nmap", *flags, target])
 
 
 def hydra_ssh():
