@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Author: Akash Black Hat
 # Ethical Hacking Tools (For Education and Research Purposes Only)
+# Now we are active after 2 years
 
 import os
 import subprocess
